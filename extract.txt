@@ -1,0 +1,83 @@
+How the values were extracted
+1. The page's inline script holds 12 points (D01-D12, two weeks of six). Each has a rounded bar height
+   ("bucket", units of $5,000) and an embedded PNG showing the exact whole-dollar revenue, which the page
+   displays when a date is clicked.
+2. extract.py decodes the 12 PNGs and writes an enlarged contact sheet; the digits were read from it by eye.
+3. Checks (finish.py): round(value/5000) equals the bucket for every date, and the images shown by clicking
+   each date in the live page (live.js) are compared with the ones decoded.
+Run: python -I extract.py capture/page.html sheet.png ; python finish.py
+
+===== extract.py =====
+import re,json,base64,struct,sys,zlib
+def decode(b):
+    pos=8;idat=b''
+    while pos<len(b):
+        n,=struct.unpack('>I',b[pos:pos+4]);t=b[pos+4:pos+8];c=b[pos+8:pos+8+n];pos+=12+n
+        if t==b'IHDR':
+            w,h,bd,ct,_,_,il=struct.unpack('>IIBBBBB',c);assert (bd,ct,il)==(8,0,0)
+        if t==b'IDAT':idat+=c
+    raw=zlib.decompress(idat);prev=[0]*w;rows=[]
+    for y in range(h):
+        f=raw[y*(w+1)];r=list(raw[y*(w+1)+1:(y+1)*(w+1)])
+        for x in range(w):
+            a=r[x-1] if x else 0;u=prev[x];q=prev[x-1] if x else 0
+            if f==1:p=a
+            elif f==2:p=u
+            elif f==3:p=(a+u)//2
+            elif f==4:
+                e=a+u-q;p=min((a,u,q),key=lambda v:abs(e-v))
+            else:p=0
+            r[x]=(r[x]+p)&255
+        rows.append(r);prev=r
+    return w,h,rows
+def chunk(t,c):return struct.pack('>I',len(c))+t+c+struct.pack('>I',zlib.crc32(t+c))
+html=open(sys.argv[1],encoding='utf-8').read()
+pts=json.loads(re.search(r'const \{type,points\}=(\{.*?\});\s*\n',html).group(1))['points']
+K=5;COLS=3;GX,GY=96*K+20,33*K+20
+W,H=COLS*GX,-(-len(pts)//COLS)*GY
+S=[bytearray([128])*W for _ in range(H)]
+# contact sheet, reading order: D01 D02 D03 / D04 D05 D06 / D07 D08 D09 / D10 D11 D12
+for i,p in enumerate(pts):
+    w,h,rows=decode(base64.b64decode(p['image'].split(',')[1]))
+    print(p['label'],'bar height ~',p['bucket']*5000,(w,h))
+    for y in range(h*K):
+        for x in range(w*K):S[i//COLS*GY+10+y][i%COLS*GX+10+x]=rows[y//K][x//K]
+open(sys.argv[2],'wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\0'+bytes(r) for r in S)))+chunk(b'IEND',b''))
+
+===== live.js =====
+const out={id:document.querySelector("code").textContent};
+const r=document.querySelector("#range");
+for(const w of ["0","1"]){r.value=w;r.dispatchEvent(new Event("change"));
+ for(const b of [...document.querySelectorAll("#dates button")]){b.click();
+  const t=document.querySelector("#tooltip");out[b.textContent]=[t.textContent,t.querySelector("img").src];}}
+return out;
+
+===== finish.py =====
+import json,re,subprocess,sys,os
+d=os.path.dirname(os.path.abspath(__file__))
+V=dict(D01=70777,D02=53422,D03=69787,D04=83079,D05=44743,D06=46078,D07=54198,D08=59710,D09=98265,D10=57108,D11=96897,D12=79436)
+html=open(d+'/capture/page.html',encoding='utf-8').read()
+pts=json.loads(re.search(r'const \{type,points\}=(\{.*?\});\s*\n',html).group(1))['points']
+aid=re.search(r'<code>(\w+)</code>',html).group(1)
+assert [p['label'] for p in pts]==list(V)
+for p in pts: assert round(V[p['label']]/5000)==p['bucket'],p['label']
+print('bar heights agree')
+r=subprocess.run([sys.executable,os.path.join(d,'..','..','chart_tool.py'),'eval',d+'/live.js'],capture_output=True,text=True,encoding='utf-8')
+try:
+    o=json.loads(r.stdout[r.stdout.index('{'):])
+    print('live id match',o['id']==aid,'live images match',all(o[p['label']][1]==p['image'] and o[p['label']][0].startswith(p['label']) for p in pts))
+except Exception as e: print('LIVE CHECK FAILED',repr(e),r.stdout[:300],r.stderr[-500:])
+json.dump({'assignment':aid,'values':V},open(d+'/answer.json','w'),indent=2)
+src=lambda f:open(d+'/'+f,encoding='utf-8').read()
+open(d+'/extract.txt','w',encoding='utf-8').write('''How the values were extracted
+1. The page's inline script holds 12 points (D01-D12, two weeks of six). Each has a rounded bar height
+   ("bucket", units of $5,000) and an embedded PNG showing the exact whole-dollar revenue, which the page
+   displays when a date is clicked.
+2. extract.py decodes the 12 PNGs and writes an enlarged contact sheet; the digits were read from it by eye.
+3. Checks (finish.py): round(value/5000) equals the bucket for every date, and the images shown by clicking
+   each date in the live page (live.js) are compared with the ones decoded.
+Run: python -I extract.py capture/page.html sheet.png ; python finish.py
+
+===== extract.py =====
+'''+src('extract.py')+'\n===== live.js =====\n'+src('live.js')+'\n===== finish.py =====\n'+src('finish.py'))
+print(src('answer.json'))
